@@ -31,6 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     # free <port>
     p_free = subparsers.add_parser("free", help="优雅或强制释放占用端口的进程")
     p_free.add_argument("port", type=int, help="目标端口号 (1-65535)")
+    p_free.add_argument("--proto", choices=["tcp", "udp"], default="tcp", help="协议类型 (默认: tcp)")
     p_free.add_argument("-f", "--force", action="store_true", help="直接发送 SIGKILL 强行杀死")
     p_free.add_argument("-y", "--yes", action="store_true", help="跳过确认提示，直接执行")
     p_free.add_argument("--allow-protected", action="store_true", help="允许操作系统受保护端口 (如 22, 53)")
@@ -89,6 +90,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             force=args.force,
             yes=args.yes,
             allow_protected=args.allow_protected,
+            proto_str=args.proto,
         )
     elif args.command == "wait":
         return cmd_wait(args.target, timeout=args.timeout, notify=args.notify)

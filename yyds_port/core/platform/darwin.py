@@ -19,21 +19,32 @@ class DarwinScanner(BaseScanner):
     def __init__(self) -> None:
         self.lsof_bin = shutil.which("lsof")
 
-    def _run_lsof_fast(self, port: Optional[int] = None) -> List[Tuple[int, ProcessInfo]]:
+    def _run_lsof_fast(
+        self,
+        port: Optional[int] = None,
+        proto: Protocol = Protocol.TCP,
+    ) -> List[Tuple[int, ProcessInfo]]:
         """执行 lsof -F pcn 解析监听端口与进程。"""
         if not self.lsof_bin:
             return []
 
-        cmd = [self.lsof_bin, "-nP", "-sTCP:LISTEN"]
-        if port is not None:
-            cmd.append(f"-iTCP:{port}")
+        if proto == Protocol.TCP:
+            cmd = [self.lsof_bin, "-nP", "-sTCP:LISTEN"]
+            cmd.append(f"-iTCP:{port}" if port is not None else "-iTCP")
         else:
-            cmd.append("-iTCP")
+            cmd = [self.lsof_bin, "-nP"]
+            cmd.append(f"-iUDP:{port}" if port is not None else "-iUDP")
         cmd.append("-Fpcn")
 
         results: List[Tuple[int, ProcessInfo]] = []
         try:
-            output = subprocess.check_output(cmd, text=True, errors="replace", stderr=subprocess.DEVNULL)
+            output = subprocess.check_output(
+                cmd,
+                text=True,
+                errors="replace",
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+            )
             current_pid: Optional[int] = None
             current_cmd: str = ""
 
@@ -46,66 +57,56 @@ class DarwinScanner(BaseScanner):
                         current_pid = int(val)
                     except ValueError:
                         current_pid = None
+                    current_cmd = ""
                 elif tag == "c":
                     current_cmd = val
                 elif tag == "n":
-                    # n127.0.0.1:8000 or n*:8000
-                    if ":" in val:
-                        addr_str = val
-                        port_str = val.rsplit(":", 1)[1]
-                        try:
-                            port_num = int(port_str)
-                        except ValueError:
-                            continue
+                    # 对于 UDP，跳过已连接的出向 socket（含 "->" 的远端对端地址）
+                    if proto == Protocol.UDP and "->" in val:
+                        continue
+                    local_part = val
 
-                        info = ProcessInfo(
-                            pid=current_pid,
-                            name=current_cmd,
-                            cmdline=[current_cmd] if current_cmd else [],
-                            listen_address=addr_str,
-                            proto=Protocol.TCP,
-                            permission_denied=False,
-                        )
-                        results.append((port_num, info))
-        except (subprocess.CalledProcessError, OSError):
+                    if ":" not in local_part:
+                        continue
+                    port_str = local_part.rsplit(":", 1)[1]
+                    try:
+                        port_num = int(port_str)
+                    except ValueError:
+                        continue
+
+                    if port is not None and port_num != port:
+                        continue
+
+                    info = ProcessInfo(
+                        pid=current_pid,
+                        name=current_cmd,
+                        cmdline=[current_cmd] if current_cmd else [],
+                        listen_address=local_part,
+                        proto=proto,
+                        permission_denied=False,
+                    )
+                    results.append((port_num, info))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
             pass
 
         return results
 
     def find_occupant(self, port: int, proto: Protocol = Protocol.TCP) -> Optional[ProcessInfo]:
         """查找指定端口在 macOS 下的占用进程。"""
-        if proto != Protocol.TCP:
-            # UDP 尝试 lsof -nP -iUDP:<port>
-            if not self.lsof_bin:
-                return None
-            try:
-                cmd = [self.lsof_bin, "-nP", f"-iUDP:{port}", "-Fpcn"]
-                out = subprocess.check_output(cmd, text=True, errors="replace", stderr=subprocess.DEVNULL)
-                pid = None
-                name = ""
-                addr = f"0.0.0.0:{port}"
-                for line in out.splitlines():
-                    if line.startswith("p"):
-                        pid = int(line[1:])
-                    elif line.startswith("c"):
-                        name = line[1:]
-                    elif line.startswith("n"):
-                        addr = line[1:]
-                if pid:
-                    return ProcessInfo(pid=pid, name=name, cmdline=[name], listen_address=addr, proto=Protocol.UDP)
-            except Exception:
-                pass
-            return None
+        items = self._run_lsof_fast(port=port, proto=proto)
+        return items[0][1] if items else None
 
-        items = self._run_lsof_fast(port=port)
-        if items:
-            return items[0][1]
-        return None
+    def find_all_occupants(self, port: int, proto: Protocol = Protocol.TCP) -> List[ProcessInfo]:
+        """查找指定端口的全部监听进程。"""
+        return [info for _, info in self._run_lsof_fast(port=port, proto=proto)]
 
     def list_all_occupants(
         self, proto: Optional[Protocol] = None
     ) -> List[Tuple[int, ProcessInfo]]:
-        """全量列出 macOS 当前正在监听的端口。"""
-        items = self._run_lsof_fast(port=None)
-        items.sort(key=lambda x: x[0])
+        """全量列出 macOS 当前正在监听的端口（支持 TCP / UDP）。"""
+        protos = [proto] if proto is not None else [Protocol.TCP, Protocol.UDP]
+        items: List[Tuple[int, ProcessInfo]] = []
+        for p in protos:
+            items.extend(self._run_lsof_fast(port=None, proto=p))
+        items.sort(key=lambda x: (x[0], x[1].proto.value))
         return items

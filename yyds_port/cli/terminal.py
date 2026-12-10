@@ -8,15 +8,19 @@ from typing import Any, List, Tuple
 try:
     from rich import box
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
     from rich.table import Table
+    from rich.text import Text
 
     _RICH_AVAILABLE = True
 
     console = Console()
+    err_console = Console(stderr=True)
 except ImportError:
     _RICH_AVAILABLE = False
     console = None  # type: ignore
+    err_console = None  # type: ignore
 
 
 def print_card(title: str, fields: List[Tuple[str, str]], width: int = 65) -> None:
@@ -37,11 +41,11 @@ def print_card(title: str, fields: List[Tuple[str, str]], width: int = 65) -> No
             elif label.lower() == "note":
                 val_style = "dim yellow"
 
-            grid.add_row(f"{label}:", f"[{val_style}]{val}[/{val_style}]")
+            grid.add_row(Text(f"{label}:", style="bold yellow"), Text(str(val), style=val_style))
 
         panel = Panel(
             grid,
-            title=f"[bold cyan] {title} [/bold cyan]",
+            title=f"[bold cyan] {escape(title)} [/bold cyan]",
             title_align="left",
             box=box.ROUNDED,
             border_style="cyan",
@@ -85,15 +89,16 @@ def print_table(headers: List[str], rows: List[List[Any]]) -> None:
             for idx, val in enumerate(row):
                 header = headers[idx]
                 s = str(val)
+                cell_style: Any = None
                 if header == "PID":
-                    s = f"[bold yellow]{s}[/bold yellow]" if s.isdigit() else f"[dim]{s}[/dim]"
+                    cell_style = "bold yellow" if s.isdigit() else "dim"
                 elif header == "Process":
-                    s = f"[bold white]{s}[/bold white]" if s not in ("-", "<permission denied>") else f"[dim red]{s}[/dim red]"
+                    cell_style = "bold white" if s not in ("-", "<permission denied>") else "dim red"
                 elif header == "User":
-                    s = f"[magenta]{s}[/magenta]" if s == "root" else f"[white]{s}[/white]"
+                    cell_style = "magenta" if s == "root" else "white"
                 elif header == "Address":
-                    s = f"[cyan]{s}[/cyan]"
-                formatted_cells.append(s)
+                    cell_style = "cyan"
+                formatted_cells.append(Text(s, style=cell_style) if cell_style else Text(s))
             table.add_row(*formatted_cells)
 
         console.print(table)
@@ -113,23 +118,23 @@ def print_table(headers: List[str], rows: List[List[Any]]) -> None:
 def print_success(msg: str) -> None:
     """打印成功状态信息。"""
     if _RICH_AVAILABLE:
-        console.print(f"[bold green]✔[/bold green] {msg}")
+        console.print(Text.assemble(("✔ ", "bold green"), (str(msg), "")))
     else:
         print(f"[✓] {msg}")
 
 
 def print_error(msg: str) -> None:
-    """打印错误状态信息。"""
+    """打印错误状态信息（输出至 stderr）。"""
     if _RICH_AVAILABLE:
-        console.print(f"[bold red]✘[/bold red] {msg}")
+        err_console.print(Text.assemble(("✘ ", "bold red"), (str(msg), "")))
     else:
-        print(f"[✗] {msg}")
+        print(f"[✗] {msg}", file=sys.stderr)
 
 
 def print_info(msg: str) -> None:
     """打印通用提示信息。"""
     if _RICH_AVAILABLE:
-        console.print(f"[bold cyan]●[/bold cyan] {msg}")
+        console.print(Text.assemble(("● ", "bold cyan"), (str(msg), "")))
     else:
         print(f"[*] {msg}")
 
@@ -137,7 +142,7 @@ def print_info(msg: str) -> None:
 def print_warning(msg: str) -> None:
     """打印警告信息。"""
     if _RICH_AVAILABLE:
-        console.print(f"[bold yellow]▲[/bold yellow] {msg}")
+        console.print(Text.assemble(("▲ ", "bold yellow"), (str(msg), "")))
     else:
         print(f"[!] {msg}")
 
@@ -164,6 +169,7 @@ def send_system_notification(title: str, message: str) -> bool:
                     ["notify-send", title, message, "-a", "yyds-port"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    timeout=3.0,
                 )
                 return True
             except Exception:

@@ -67,3 +67,32 @@ def test_cli_ls_json(capsys):
     captured = capsys.readouterr()
     data = json.loads(captured.out)
     assert isinstance(data, list)
+
+
+def test_cli_rich_markup_escaping(capsys):
+    from yyds_port.cli.terminal import print_card, print_error, print_table
+
+    # 包含 IPv6 方括号与闭合标签 [/] 的进程文本不应崩溃或丢失方括号
+    print_card("Port [8000]", [("Command", "uvicorn [app] [/]"), ("Status", "LISTEN ([::1]:8000)")])
+    print_table(
+        ["Port", "Proto", "Address", "PID", "Process", "User"],
+        [[8000, "TCP", "[::1]:8000", 123, "proc[/]", "root"]],
+    )
+    print_error("bad [/red] arg")
+    captured = capsys.readouterr()
+    assert "[app]" in captured.out
+    assert "[/]" in captured.out
+    assert "[::1]:8000" in captured.out
+    assert "bad [/red] arg" in captured.err
+
+
+def test_cli_wait_ipv6_parsing_and_validation():
+    from yyds_port.cli.commands import _parse_wait_target
+
+    assert _parse_wait_target("[::1]:8000") == ("::1", 8000)
+    assert _parse_wait_target("8080") == ("127.0.0.1", 8080)
+    with pytest.raises(ValueError):
+        _parse_wait_target("::1")
+
+    assert main(["who", "0"]) == 2
+    assert main(["free", "22"]) == 2

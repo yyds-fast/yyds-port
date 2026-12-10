@@ -33,6 +33,31 @@ def test_is_pid_alive():
     assert is_pid_alive(os.getpid()) is True
     # 极大 PID 通常不存在
     assert is_pid_alive(9999999) is False
+    # 特殊进程组 PID (<=0) 与 bool 应安全返回 False
+    assert is_pid_alive(0) is False
+    assert is_pid_alive(-1) is False
+    assert is_pid_alive(True) is False  # type: ignore[arg-type]
+
+
+def test_port_free_real_subprocess():
+    import subprocess
+    import sys
+
+    p = Port.find_free(start=37001, end=37999)
+    code = (
+        f"import socket, time; "
+        f"s = socket.socket(); s.bind(('127.0.0.1', {int(p)})); s.listen(1); "
+        f"time.sleep(30)"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        p.wait_open(timeout=3.0)
+        assert p.free(timeout=2.0) is True
+        assert p.is_free() is True
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=2.0)
 
 
 def test_zombie_process_handling():

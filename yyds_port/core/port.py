@@ -7,6 +7,7 @@ import socket
 from typing import Callable, Generator, List, Optional, Tuple, Union
 
 from yyds_port.async_api.wait import (
+    _resolve_candidate_hosts,
     async_wait_for_closed,
     async_wait_for_open,
     probe_tcp_connection,
@@ -35,6 +36,8 @@ class Port(int):
     _proto: Protocol
 
     def __new__(cls, value: int, proto: Union[str, Protocol] = Protocol.TCP) -> Port:
+        if isinstance(value, bool) or isinstance(value, float):
+            raise ValueError(f"Port number must be an integer between 1 and 65535, got: {value!r}")
         port_num = int(value)
         if not (1 <= port_num <= 65535):
             raise ValueError(f"Port number must be between 1 and 65535, got: {port_num}")
@@ -67,7 +70,10 @@ class Port(int):
         if self._proto == Protocol.UDP:
             # UDP 无法通过简单握手确认，判断 occupant 状态
             return self.occupant() is not None
-        return probe_tcp_connection(host, int(self), timeout=timeout)
+        for candidate in _resolve_candidate_hosts(host):
+            if probe_tcp_connection(candidate, int(self), timeout=timeout):
+                return True
+        return False
 
     def occupant(self) -> Optional[ProcessInfo]:
         """查询当前正在占用该端口的进程详情。若未被占用返回 None。"""
@@ -95,22 +101,50 @@ class Port(int):
         """
         check_port_safety(int(self), allow_protected=allow_protected)
 
-        occ = self.occupant()
-        if occ is None or occ.pid is None:
-            # 若已无占用进程或端口本身已空闲
+        scanner = get_default_scanner()
+        occupants = scanner.find_all_occupants(int(self), proto=self._proto)
+        if not occupants:
             return self.is_free()
 
-        check_pid_safety(occ.pid)
+        # 若存在无权查看 PID 的特权占用者，无法释放，直接返回 False
+        if any(occ.pid is None for occ in occupants):
+            return False
 
-        # 执行带有防漂移校验与级联清理的终止操作
-        terminated = terminate_pid(
-            occ.pid,
-            timeout=timeout,
-            force=force,
-            kill_tree=kill_tree,
-        )
+        unique_pids: List[int] = []
+        seen_pids = set()
+        for occ in occupants:
+            if occ.pid is not None and occ.pid not in seen_pids:
+                check_pid_safety(occ.pid)
+                seen_pids.add(occ.pid)
+                unique_pids.append(occ.pid)
 
-        return terminated and self.is_free()
+        all_terminated = True
+        for target_pid in unique_pids:
+            if not terminate_pid(
+                target_pid,
+                timeout=timeout,
+                force=force,
+                kill_tree=kill_tree,
+            ):
+                all_terminated = False
+
+        if not all_terminated:
+            return False
+
+        # 依据占用者监听地址族校验绑定可用性（兼容纯 IPv6 监听释放校验）
+        check_hosts = set()
+        for occ in occupants:
+            if occ.listen_address.startswith("["):
+                check_hosts.add("::1")
+            else:
+                check_hosts.add("127.0.0.1")
+
+        for h in check_hosts:
+            if h == "::1" and not socket.has_ipv6:
+                continue
+            if not self.is_free(host=h):
+                return False
+        return True
 
     # ==========================
     # 服务就绪等待
@@ -138,6 +172,7 @@ class Port(int):
             max_interval=max_interval,
             backoff=backoff,
             check_fn=check_fn,
+            proto=self._proto,
         )
         return self
 
@@ -148,7 +183,7 @@ class Port(int):
         interval: float = 0.1,
     ) -> Port:
         """同步阻塞等待端口关闭释放。成功时返回 self。"""
-        wait_for_closed(port=int(self), host=host, timeout=timeout, interval=interval)
+        wait_for_closed(port=int(self), host=host, timeout=timeout, interval=interval, proto=self._proto)
         return self
 
     async def async_wait_open(
@@ -167,6 +202,7 @@ class Port(int):
             initial_interval=initial_interval,
             max_interval=max_interval,
             backoff=backoff,
+            proto=self._proto,
         )
         return self
 
@@ -177,7 +213,13 @@ class Port(int):
         interval: float = 0.1,
     ) -> Port:
         """原生 asyncio 异步等待端口关闭。成功时返回 self。"""
-        await async_wait_for_closed(port=int(self), host=host, timeout=timeout, interval=interval)
+        await async_wait_for_closed(
+            port=int(self),
+            host=host,
+            timeout=timeout,
+            interval=interval,
+            proto=self._proto,
+        )
         return self
 
     # ==========================
@@ -221,7 +263,7 @@ class Port(int):
         proto: Union[str, Protocol] = Protocol.TCP,
         collaborative: bool = True,
         pass_fd: bool = False,
-    ) -> Generator[Port | Tuple[Port, socket.socket], None, None]:
+    ) -> Generator[Union[Port, Tuple[Port, socket.socket]], None, None]:
         """独占预留端口上下文管理器（支持协同排他文件锁与 Socket FD 移交）。"""
         p_enum = Protocol.from_str(proto)
         with reserve_port(

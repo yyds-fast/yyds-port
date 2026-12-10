@@ -1,5 +1,6 @@
 """单元测试：模型、枚举与异常类。"""
 
+import pytest
 from yyds_port.core.models import (
     PortOccupiedError,
     PortWaitTimeoutError,
@@ -16,6 +17,9 @@ def test_protocol_normalization():
     assert Protocol.from_str("udp") == Protocol.UDP
     assert Protocol.from_str("UDP") == Protocol.UDP
     assert str(Protocol.TCP) == "tcp"
+
+    with pytest.raises(ValueError):
+        Protocol.from_str("icmp")
 
 
 def test_process_info_to_dict():
@@ -53,8 +57,10 @@ def test_exceptions():
 
 def test_package_metadata():
     import yyds_port
+    from yyds_port.__version__ import __version__
+
     assert yyds_port.__title__ == "yyds-port"
-    assert yyds_port.__version__ == "1.1.0"
+    assert yyds_port.__version__ == __version__
     assert yyds_port.__author__ == "yyds-fast"
     assert yyds_port.__license__ == "MIT"
     assert "yyds-fast/yyds-port" in yyds_port.__url__

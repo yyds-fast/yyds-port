@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any
+from typing import Any, Dict, Tuple
 
 from yyds_port.cli.terminal import (
     print_card,
@@ -15,18 +15,24 @@ from yyds_port.cli.terminal import (
     send_system_notification,
 )
 
-from yyds_port.core.models import Protocol
+from yyds_port.core.models import ProtectedPortError, Protocol
 from yyds_port.core.port import Port
+from yyds_port.core.safety import check_port_safety
 
 
 def cmd_who(port_num: int, proto_str: str = "tcp", as_json: bool = False) -> int:
     """who 子命令：查询谁在监听目标端口。"""
-    proto = Protocol.from_str(proto_str)
-    p = Port(port_num, proto=proto)
+    try:
+        proto = Protocol.from_str(proto_str)
+        p = Port(port_num, proto=proto)
+    except ValueError as e:
+        print_error(str(e))
+        return 2
+
     occ = p.occupant()
 
     if as_json:
-        payload: dict[str, Any] = {
+        payload: Dict[str, Any] = {
             "port": port_num,
             "proto": proto.value,
             "occupied": occ is not None,
@@ -68,13 +74,21 @@ def cmd_free(
     force: bool = False,
     yes: bool = False,
     allow_protected: bool = False,
+    proto_str: str = "tcp",
 ) -> int:
     """free 子命令：优雅或强制释放占用端口的进程。"""
-    p = Port(port_num)
+    try:
+        proto = Protocol.from_str(proto_str)
+        p = Port(port_num, proto=proto)
+        check_port_safety(int(p), allow_protected=allow_protected)
+    except (ValueError, ProtectedPortError) as e:
+        print_error(str(e))
+        return 2
+
     occ = p.occupant()
 
     if occ is None or (occ.pid is None and not occ.permission_denied):
-        print_success(f"Port {port_num} is already free!")
+        print_success(f"Port {port_num} ({proto.value.upper()}) is already free!")
         return 0
 
     if occ.permission_denied:
@@ -95,7 +109,11 @@ def cmd_free(
             return 1
 
     print_info(f"Terminating PID {occ.pid} ({occ.name})...")
-    success = p.free(timeout=2.5, force=force, kill_tree=True, allow_protected=allow_protected)
+    try:
+        success = p.free(timeout=2.5, force=force, kill_tree=True, allow_protected=allow_protected)
+    except (ValueError, ProtectedPortError) as e:
+        print_error(str(e))
+        return 2
 
     if success:
         print_success(f"Successfully freed port {port_num}!")
@@ -105,30 +123,48 @@ def cmd_free(
         return 1
 
 
+def _parse_wait_target(target: str) -> Tuple[str, int]:
+    """解析 wait 目标字符串（支持 8000、127.0.0.1:8000、[::1]:8000）。"""
+    host = "127.0.0.1"
+    port_str = target.strip()
+
+    if port_str.startswith("["):
+        if "]:" not in port_str:
+            raise ValueError(f"Invalid IPv6 target (expected [host]:port): {target}")
+        host_part, port_str = port_str[1:].split("]:", 1)
+        host = host_part
+    elif ":" in port_str:
+        if port_str.count(":") > 1:
+            raise ValueError(f"Ambiguous IPv6 target (use [host]:port format): {target}")
+        host, port_str = port_str.rsplit(":", 1)
+
+    if not host:
+        host = "127.0.0.1"
+    port_num = int(port_str)
+    if not (1 <= port_num <= 65535):
+        raise ValueError(f"Port number must be between 1 and 65535, got: {port_num}")
+    return host, port_num
+
+
 def cmd_wait(
     target: str,
     timeout: float = 20.0,
     notify: bool = False,
 ) -> int:
     """wait 子命令：等待指定端口连通就绪。"""
-    host = "127.0.0.1"
-    port_str = target
-
-    if ":" in target:
-        host, port_str = target.rsplit(":", 1)
-
     try:
-        port_num = int(port_str)
-    except ValueError:
-        print_error(f"Invalid port number: {port_str}")
+        host, port_num = _parse_wait_target(target)
+        target_port = Port(port_num)
+    except ValueError as e:
+        print_error(f"Invalid target '{target}': {e}")
         return 2
 
     print_info(f"Waiting for {host}:{port_num} to become reachable (timeout={timeout:.1f}s)...")
-    start_time = time.time()
+    start_time = time.monotonic()
 
     try:
-        Port(port_num).wait_open(host=host, timeout=timeout)
-        elapsed = time.time() - start_time
+        target_port.wait_open(host=host, timeout=timeout)
+        elapsed = time.monotonic() - start_time
         print_success(f"Port {port_num} is OPEN! (connected in {elapsed:.2f}s)")
 
         if notify:
@@ -148,6 +184,9 @@ def cmd_find(
     as_json: bool = False,
 ) -> int:
     """find 子命令：查找一个或连续多个空闲端口。"""
+    if count < 1:
+        print_error(f"count must be >= 1, got: {count}")
+        return 2
     try:
         if count == 1:
             free_p = Port.find_free(start=start, end=end)

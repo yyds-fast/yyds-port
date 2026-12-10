@@ -5,7 +5,7 @@ from __future__ import annotations
 import shlex
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 class Protocol(str, Enum):
@@ -15,14 +15,16 @@ class Protocol(str, Enum):
     UDP = "udp"
 
     @classmethod
-    def from_str(cls, val: str | Protocol) -> Protocol:
+    def from_str(cls, val: Union[str, Protocol]) -> Protocol:
         """从字符串或枚举对象规范化协议。"""
         if isinstance(val, cls):
             return val
         s = str(val).strip().lower()
+        if s == "tcp":
+            return cls.TCP
         if s == "udp":
             return cls.UDP
-        return cls.TCP
+        raise ValueError(f"Unsupported protocol: {val!r}. Expected 'tcp' or 'udp'.")
 
     def __str__(self) -> str:
         return self.value
